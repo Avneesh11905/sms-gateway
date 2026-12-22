@@ -208,4 +208,11 @@ const updateDevice = async (req, res) => {
   return success(res, { device, message: 'Device updated successfully' });
 };
 
-module.exports = { register, list, deactivate, refreshToken, createPairingSession, checkPairingSession, completePairing, updateDevice };
+const selfDisconnect = async (req, res) => {
+  req.device.isActive = false;
+  await req.device.save();
+  console.log(`[Device] Self-disconnected: ${req.device.deviceName} (${req.device._id})`);
+  return success(res, { message: 'Device disconnected successfully' });
+};
+
+module.exports = { register, list, deactivate, selfDisconnect, refreshToken, createPairingSession, checkPairingSession, completePairing, updateDevice };

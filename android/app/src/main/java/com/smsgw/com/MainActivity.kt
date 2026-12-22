@@ -119,6 +119,34 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         }
 
+        binding.btnDisconnect.setOnClickListener {
+            val dialogView = layoutInflater.inflate(R.layout.dialog_disconnect, null)
+            val dialog = android.app.AlertDialog.Builder(this)
+                .setView(dialogView)
+                .create()
+            dialog.window?.setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+            )
+
+            dialogView.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnCancel).setOnClickListener {
+                dialog.dismiss()
+            }
+
+            dialogView.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnConfirmDisconnect).setOnClickListener {
+                dialog.dismiss()
+                showLoadingOverlay(true)
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        com.smsgw.com.data.ApiClient.disconnectDevice(this@MainActivity)
+                    }
+                    SecureStorage.clearCredentials(this@MainActivity)
+                    updateStatusDisplay()
+                }
+            }
+
+            dialog.show()
+        }
+
 
         requestBatteryOptimizationIgnore()
     }
@@ -173,6 +201,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvDeviceId.text = "SMS Permission is required to send messages"
             binding.tvServer.text   = ""
             binding.tvLastSync.visibility = View.GONE
+            binding.btnDisconnect.visibility = View.GONE
             binding.cardSetup.visibility  = View.GONE
             binding.cardPermissions.visibility = View.VISIBLE
         } else if (configured) {
@@ -181,6 +210,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvStatus.setTextColor(0xFF4ade80.toInt())
             binding.tvDeviceId.text = "ID: ${deviceId.take(8)}…${deviceId.takeLast(4)}"
             binding.tvServer.text   = serverUrl
+            binding.btnDisconnect.visibility = View.VISIBLE
             binding.cardSetup.visibility = View.GONE
             binding.cardPermissions.visibility = View.GONE
             binding.tvLastSync.visibility = View.GONE
@@ -191,6 +221,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvDeviceId.text = "Scan QR code to connect this device"
             binding.tvServer.text   = ""
             binding.tvLastSync.visibility = View.GONE
+            binding.btnDisconnect.visibility = View.GONE
             binding.cardSetup.visibility  = View.VISIBLE
             binding.cardPermissions.visibility = View.GONE
         }

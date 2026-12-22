@@ -138,6 +138,37 @@ object ApiClient {
     }
 
     /**
+     * Best-effort notify backend that this device is disconnecting so the
+     * dashboard marks it inactive right away.
+     */
+    fun disconnectDevice(context: Context): Boolean {
+        if (!SecureStorage.isConfigured(context)) return false
+
+        val serverUrl    = SecureStorage.getServerUrl(context)
+        val deviceId     = SecureStorage.getDeviceId(context)
+        val deviceSecret = SecureStorage.getDeviceSecret(context)
+
+        val request = Request.Builder()
+            .url("$serverUrl/api/devices/disconnect")
+            .addHeader("x-device-id", deviceId)
+            .addHeader("x-device-secret", deviceSecret)
+            .post("{}".toRequestBody(JSON_TYPE))
+            .build()
+
+        return try {
+            val response = httpClient.newCall(request).execute()
+            if (!response.isSuccessful) {
+                Log.e(TAG, "disconnectDevice failed: ${response.code}")
+            }
+            response.body?.close()
+            response.isSuccessful
+        } catch (e: IOException) {
+            Log.e(TAG, "Network error disconnecting device: ${e.message}")
+            false
+        }
+    }
+
+    /**
      * Notify backend that the FCM token has changed.
      * Firebase rotates tokens periodically — keep backend in sync.
      */
