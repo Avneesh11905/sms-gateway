@@ -94,7 +94,7 @@ const queue = async (req, res) => {
       to,
       message,
       type,
-      idempotencyKey: idempotencyKey || null,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
       webhookUrl: webhookUrl || null,
       status: 'pending',
     });
@@ -379,10 +379,36 @@ const getStatus = async (req, res) => {
   });
 };
 
+const getDispatchPayload = async (req, res) => {
+  const { smsId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(smsId)) {
+    return error(res, 'Invalid smsId format', 400);
+  }
+
+  const smsRecord = await SmsQueue.findOne({
+    _id: smsId,
+    deviceId: req.device._id,
+  })
+    .select('_id to message status')
+    .lean();
+
+  if (!smsRecord) {
+    return error(res, 'SMS record not found for this device', 404);
+  }
+
+  return success(res, {
+    smsId: smsRecord._id,
+    to: smsRecord.to,
+    message: smsRecord.message,
+    status: smsRecord.status,
+  });
+};
+
 module.exports = {
   queue,
   webhookCallback,
   getLogs,
   getStats,
-  getStatus
+  getStatus,
+  getDispatchPayload
 };

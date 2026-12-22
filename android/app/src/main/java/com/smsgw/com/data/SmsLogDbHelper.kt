@@ -67,6 +67,20 @@ class SmsLogDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         db.delete(LogEntry.TABLE_NAME, "${LogEntry.COLUMN_TIMESTAMP} < ?", arrayOf(sevenDaysAgo.toString()))
     }
 
+    fun hasSentLog(smsId: String): Boolean {
+        val db = this.readableDatabase
+        val cursor = db.query(
+            LogEntry.TABLE_NAME,
+            arrayOf(BaseColumns._ID),
+            "${LogEntry.COLUMN_SMS_ID} = ? AND ${LogEntry.COLUMN_STATUS} = ?",
+            arrayOf(smsId, "SENT"),
+            null, null, null, "1"
+        )
+        val exists = cursor.moveToFirst()
+        cursor.close()
+        return exists
+    }
+
     fun getAllLogs(): List<SmsLog> {
         val db = this.readableDatabase
         val cursor = db.query(

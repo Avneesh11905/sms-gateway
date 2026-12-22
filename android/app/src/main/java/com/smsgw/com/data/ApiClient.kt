@@ -48,7 +48,55 @@ object ApiClient {
         val type:    String
     )
 
+    data class DispatchPayload(
+        val to: String,
+        val message: String,
+        val status: String
+    )
+
     // ── API methods ───────────────────────────────────────────────────────────
+
+    /**
+     * Fetch the SMS payload directly from the backend so sensitive fields
+     * (recipient number & message body) never transit through Google FCM.
+     */
+    fun fetchSmsPayload(context: Context, smsId: String): DispatchPayload? {
+        if (!SecureStorage.isConfigured(context)) {
+            Log.e(TAG, "Cannot fetch SMS payload: Device not configured.")
+            return null
+        }
+
+        val serverUrl    = SecureStorage.getServerUrl(context)
+        val deviceId     = SecureStorage.getDeviceId(context)
+        val deviceSecret = SecureStorage.getDeviceSecret(context)
+
+        val request = Request.Builder()
+            .url("$serverUrl/api/sms/dispatch/$smsId")
+            .addHeader("x-device-id", deviceId)
+            .addHeader("x-device-secret", deviceSecret)
+            .get()
+            .build()
+
+        return try {
+            val response = httpClient.newCall(request).execute()
+            response.use {
+                if (!it.isSuccessful) {
+                    Log.e(TAG, "fetchSmsPayload failed: ${it.code}")
+                    return null
+                }
+                val bodyStr = it.body?.string() ?: return null
+                val data = JSONObject(bodyStr).optJSONObject("data") ?: return null
+                DispatchPayload(
+                    to = data.getString("to"),
+                    message = data.getString("message"),
+                    status = data.optString("status", "pending")
+                )
+            }
+        } catch (e: IOException) {
+            Log.e(TAG, "Network error fetching SMS payload: ${e.message}")
+            null
+        }
+    }
 
     /**
      * Send webhook callback to resolve the BullMQ job.

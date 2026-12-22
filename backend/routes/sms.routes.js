@@ -16,7 +16,7 @@
 const express = require('express');
 const router = express.Router();
 
-const { queue, webhookCallback, getLogs, getStats, getStatus } = require('../controllers/sms.controller');
+const { queue, webhookCallback, getLogs, getStats, getStatus, getDispatchPayload } = require('../controllers/sms.controller');
 const apiKeyMiddleware = require('../middleware/apiKey.middleware');
 const deviceMiddleware = require('../middleware/device.middleware');
 const authMiddleware = require('../middleware/auth.middleware');
@@ -26,6 +26,8 @@ const rateLimitMiddleware = require('../middleware/rateLimit.middleware');
 router.post('/queue', apiKeyMiddleware, rateLimitMiddleware, queue);
 
 router.get('/status/:messageId', apiKeyMiddleware, getStatus);
+
+router.get('/dispatch/:smsId', deviceMiddleware, getDispatchPayload);
 
 router.post('/webhook/:jobId', deviceMiddleware, webhookCallback);
 

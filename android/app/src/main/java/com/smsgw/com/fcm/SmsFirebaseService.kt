@@ -15,6 +15,7 @@ class SmsFirebaseService : FirebaseMessagingService() {
 
     companion object {
         private const val TAG = "SmsFirebaseService"
+        private val inFlightSmsIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     }
 
     // Coroutine scope tied to this service's lifecycle
@@ -26,18 +27,16 @@ class SmsFirebaseService : FirebaseMessagingService() {
         val data = message.data
         val type = data["type"]
 
-        Log.d(TAG, "FCM message received: type=$type, data=$data")
+        Log.d(TAG, "FCM message received: type=$type")
 
         when (type) {
-            // Backend sends full SMS payload
+            // Backend sends only a wake-up ping; fetch SMS body directly from backend
             "SMS_DISPATCH" -> {
                 val jobId = data["jobId"]
                 val smsId = data["smsId"]
-                val to = data["to"]
-                val messageText = data["message"]
 
-                if (jobId != null && smsId != null && to != null && messageText != null) {
-                    Log.d(TAG, "SMS_DISPATCH trigger: dispatching SMS to $to")
+                if (jobId != null && smsId != null) {
+                    Log.d(TAG, "SMS_DISPATCH wake-up received for smsId=$smsId")
                     
                     // Acquire WakeLock to ensure CPU stays awake while sending
                     val powerManager = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
@@ -48,7 +47,39 @@ class SmsFirebaseService : FirebaseMessagingService() {
                     wakeLock.acquire(120 * 1000L /*1 minute max*/)
                     
                     serviceScope.launch {
+                        val logDb = com.smsgw.com.data.SmsLogDbHelper(applicationContext)
+                        if (!inFlightSmsIds.add(smsId)) {
+                            Log.w(TAG, "SMS $smsId already in flight — ignoring duplicate push")
+                            if (wakeLock.isHeld) {
+                                wakeLock.release()
+                            }
+                            return@launch
+                        }
+                        var to = ""
+                        var messageText = ""
                         try {
+                            if (logDb.hasSentLog(smsId)) {
+                                Log.w(TAG, "SMS $smsId already SENT — skipping duplicate send, acking webhook")
+                                ApiClient.sendWebhook(applicationContext, jobId, smsId, true, "Already sent (deduped)")
+                                return@launch
+                            }
+
+                            val payload = ApiClient.fetchSmsPayload(applicationContext, smsId)
+                            if (payload == null) {
+                                Log.e(TAG, "Failed to fetch payload for smsId=$smsId")
+                                ApiClient.sendWebhook(applicationContext, jobId, smsId, false, "Failed to fetch SMS payload from backend")
+                                return@launch
+                            }
+
+                            if (payload.status == "sent") {
+                                Log.w(TAG, "Backend says SMS $smsId is already SENT — acking webhook")
+                                ApiClient.sendWebhook(applicationContext, jobId, smsId, true, "Already sent (deduped)")
+                                return@launch
+                            }
+
+                            to = payload.to
+                            messageText = payload.message
+
                             // Send SMS
                             val smsManager = android.telephony.SmsManager.getDefault()
                             
@@ -60,7 +91,7 @@ class SmsFirebaseService : FirebaseMessagingService() {
                             }
                             
                             // Log locally as SENT
-                            com.smsgw.com.data.SmsLogDbHelper(applicationContext).insertLog(smsId, to, messageText, "SENT")
+                            logDb.insertLog(smsId, to, messageText, "SENT")
 
                             // Immediately report success to backend
                             val success = ApiClient.sendWebhook(applicationContext, jobId, smsId, true, "Delivered")
@@ -70,16 +101,19 @@ class SmsFirebaseService : FirebaseMessagingService() {
                         } catch (e: Exception) {
                             Log.e(TAG, "Error sending SMS: ${e.message}")
                             // Log locally as FAILED
-                            com.smsgw.com.data.SmsLogDbHelper(applicationContext).insertLog(smsId, to, messageText, "FAILED")
+                            if (to.isNotEmpty() && messageText.isNotEmpty()) {
+                                logDb.insertLog(smsId, to, messageText, "FAILED")
+                            }
                             ApiClient.sendWebhook(applicationContext, jobId, smsId, false, e.message ?: "Unknown error")
                         } finally {
+                            inFlightSmsIds.remove(smsId)
                             if (wakeLock.isHeld) {
                                 wakeLock.release()
                             }
                         }
                     }
                 } else {
-                    Log.e(TAG, "Invalid SMS_DISPATCH payload: $data")
+                    Log.e(TAG, "Invalid SMS_DISPATCH payload: missing jobId or smsId")
                 }
             }
             "FORCE_LOGOUT" -> {

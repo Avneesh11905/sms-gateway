@@ -41,8 +41,6 @@ const sendFcmToDevice = async (fcmToken, deviceId, smsData) => {
         type: 'SMS_DISPATCH',
         jobId: String(smsData.jobId),
         smsId: String(smsData.smsId),
-        to: String(smsData.to),
-        message: String(smsData.message),
         deviceId: String(deviceId)
       },
       android: {

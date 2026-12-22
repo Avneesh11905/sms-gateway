@@ -42,7 +42,6 @@ const smsQueueSchema = new mongoose.Schema({
 
   idempotencyKey: {
     type: String,
-    default: null,
   },
 
   webhookUrl: {
