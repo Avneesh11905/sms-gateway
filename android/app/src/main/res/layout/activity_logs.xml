@@ -76,10 +76,27 @@
             android:layout_height="0dp"
             android:layout_weight="1">
 
+            <FrameLayout
+                android:id="@+id/pullIndicator"
+                android:layout_width="match_parent"
+                android:layout_height="64dp"
+                android:gravity="center"
+                android:alpha="0">
+
+                <ProgressBar
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_gravity="center"
+                    android:indeterminate="true"
+                    android:indeterminateTint="#FFFFFF" />
+            </FrameLayout>
+
             <ScrollView
+                android:id="@+id/scrollViewLogs"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:fillViewport="true">
+                android:fillViewport="true"
+                android:background="@color/bg_base">
 
                 <LinearLayout
                     android:id="@+id/logsContainer"

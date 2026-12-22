@@ -1,10 +1,13 @@
 package com.smsgw.com
 
+import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Bundle
 import android.util.TypedValue
+import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
@@ -17,9 +20,13 @@ class LogsActivity : AppCompatActivity() {
 
     private lateinit var dbHelper: SmsLogDbHelper
     private lateinit var logsContainer: LinearLayout
+    private lateinit var scrollViewLogs: ScrollView
+    private lateinit var pullIndicator: View
     private lateinit var tvEmptyLogs: TextView
-    private lateinit var loadingOverlay: android.view.View
-    private lateinit var loadingContent: android.view.View
+
+    private var pullStartY = 0f
+    private var isPulling = false
+    private var isRefreshing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,9 +34,9 @@ class LogsActivity : AppCompatActivity() {
 
         dbHelper = SmsLogDbHelper(this)
         logsContainer = findViewById(R.id.logsContainer)
+        scrollViewLogs = findViewById(R.id.scrollViewLogs)
+        pullIndicator = findViewById(R.id.pullIndicator)
         tvEmptyLogs = findViewById(R.id.tvEmptyLogs)
-        loadingOverlay = findViewById(R.id.loadingOverlay)
-        loadingContent = findViewById(R.id.loadingContent)
 
         findViewById<MaterialButton>(R.id.btnBack).setOnClickListener { finish() }
         findViewById<TextView>(R.id.btnClearLogs).setOnClickListener {
@@ -37,14 +44,16 @@ class LogsActivity : AppCompatActivity() {
             val dialog = android.app.AlertDialog.Builder(this)
                 .setView(dialogView)
                 .create()
-            
-            dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
 
-            dialogView.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnCancel).setOnClickListener {
+            dialog.window?.setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            )
+
+            dialogView.findViewById<MaterialButton>(R.id.btnCancel).setOnClickListener {
                 dialog.dismiss()
             }
 
-            dialogView.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnDelete).setOnClickListener {
+            dialogView.findViewById<MaterialButton>(R.id.btnDelete).setOnClickListener {
                 dbHelper.clearAllLogs()
                 loadLogs()
                 dialog.dismiss()
@@ -53,30 +62,64 @@ class LogsActivity : AppCompatActivity() {
             dialog.show()
         }
 
+        setupPullToRefresh()
         loadLogs()
     }
 
-    private fun showLoading(show: Boolean) {
-        if (show) {
-            loadingOverlay.alpha = 0f
-            loadingOverlay.visibility = View.VISIBLE
-            loadingOverlay.animate().alpha(1f).setDuration(200).start()
-            loadingContent.alpha = 0f
-            loadingContent.visibility = View.VISIBLE
-            loadingContent.animate().alpha(1f).setDuration(200).start()
-        } else {
-            loadingOverlay.animate().alpha(0f).setDuration(200).withEndAction { loadingOverlay.visibility = View.GONE }.start()
-            loadingContent.animate().alpha(0f).setDuration(200).withEndAction { loadingContent.visibility = View.GONE }.start()
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupPullToRefresh() {
+        val triggerDistance = dpToPx(80).toFloat()
+        val restingOffset = dpToPx(64).toFloat()
+
+        scrollViewLogs.setOnTouchListener { _, event ->
+            if (isRefreshing) return@setOnTouchListener false
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pullStartY = event.rawY
+                    isPulling = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val delta = (event.rawY - pullStartY) * 0.5f
+                    if (scrollViewLogs.scrollY == 0 && delta > 0f) {
+                        isPulling = true
+                        val offset = delta.coerceAtMost(dpToPx(110).toFloat())
+                        scrollViewLogs.translationY = offset
+                        pullIndicator.alpha = (offset / triggerDistance).coerceIn(0f, 1f)
+                        return@setOnTouchListener true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isPulling) {
+                        val pulled = scrollViewLogs.translationY
+                        isPulling = false
+                        if (pulled >= triggerDistance) {
+                            isRefreshing = true
+                            scrollViewLogs.animate().translationY(restingOffset).setDuration(150).start()
+                            pullIndicator.animate().alpha(1f).setDuration(150).start()
+                            loadLogs()
+                            scrollViewLogs.postDelayed({
+                                scrollViewLogs.animate().translationY(0f).setDuration(220).start()
+                                pullIndicator.animate().alpha(0f).setDuration(180).withEndAction {
+                                    isRefreshing = false
+                                }.start()
+                            }, 500)
+                        } else {
+                            scrollViewLogs.animate().translationY(0f).setDuration(200).start()
+                            pullIndicator.animate().alpha(0f).setDuration(150).start()
+                        }
+                        return@setOnTouchListener true
+                    }
+                }
+            }
+            false
         }
     }
 
     private fun loadLogs() {
-        showLoading(true)
         logsContainer.removeAllViews()
-        
         val logs = dbHelper.getAllLogs()
-        showLoading(false)
-        
+
         if (logs.isEmpty()) {
             tvEmptyLogs.visibility = View.VISIBLE
         } else {
@@ -89,7 +132,6 @@ class LogsActivity : AppCompatActivity() {
                     setPadding(0, 0, 0, dpToPx(16))
                 }
 
-                // Header row: To and Status
                 val headerRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     weightSum = 1f
@@ -112,7 +154,6 @@ class LogsActivity : AppCompatActivity() {
                 headerRow.addView(toText)
                 headerRow.addView(statusText)
 
-                // Message Text
                 val msgText = TextView(this).apply {
                     text = log.message
                     setTextColor(Color.parseColor("#94A3B8"))
@@ -120,14 +161,12 @@ class LogsActivity : AppCompatActivity() {
                     setPadding(0, dpToPx(4), 0, dpToPx(4))
                 }
 
-                // Timestamp
                 val timeText = TextView(this).apply {
                     text = dateFormat.format(Date(log.timestamp))
                     setTextColor(Color.parseColor("#64748B"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                 }
 
-                // Divider
                 val divider = View(this).apply {
                     setBackgroundColor(Color.parseColor("#1AFFFFFF"))
                     layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dpToPx(1)).apply {
