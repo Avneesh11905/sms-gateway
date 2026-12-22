@@ -91,7 +91,7 @@ export default function Login() {
 
     try {
       let recaptchaToken = null;
-      if (executeRecaptcha) {
+      if (import.meta.env.VITE_RECAPTCHA_SITE_KEY && executeRecaptcha) {
         recaptchaToken = await executeRecaptcha(tab);
       }
 

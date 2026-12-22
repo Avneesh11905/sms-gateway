@@ -4,6 +4,7 @@ const { error } = require('../utils/apiResponse');
 const verifyRecaptcha = async (req, res, next) => {
   if (!process.env.RECAPTCHA_SECRET_KEY) {
     console.warn('[reCAPTCHA] Secret key not configured. Bypassing check.');
+    delete req.body.recaptchaToken;
     return next();
   }
 
