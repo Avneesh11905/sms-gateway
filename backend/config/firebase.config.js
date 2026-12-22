@@ -57,8 +57,8 @@ const sendFcmToDevice = async (fcmToken, deviceId, smsData) => {
     if (err.code === 'messaging/registration-token-not-registered') {
       console.warn(`[FCM] App was uninstalled. Marking device ${deviceId} as inactive.`);
       try {
-        const Device = require('../models/Device');
-        await Device.findByIdAndUpdate(deviceId, { isActive: false });
+        const { devices } = require('../ports');
+        await devices.deactivateById(deviceId);
       } catch (dbErr) {
         console.error(`[FCM] Failed to update device status: ${dbErr.message}`);
       }

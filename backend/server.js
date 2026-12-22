@@ -5,19 +5,16 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const morgan = require('morgan');
-const mongoose = require('mongoose');
-const cookieParser = require('cookie-parser');
-
-const connectDB = require('./config/db');
+const { db } = require('./ports');
 const { getRedisClient, getRedisConfig } = require('./config/redis');
-const requireVerified = require('./middleware/requireVerified.middleware');
+const cookieParser = require('cookie-parser');
 const { initializeFirebase } = require('./config/firebase.config');
 const { initSmsWorker } = require('./queue/sms.worker');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-connectDB();
+db.connect();
 getRedisClient();     // Initialize ioredis client on startup (for rate limiting)
 getRedisConfig();     // Parse and cache Redis connection config for BullMQ
 initializeFirebase();   // Initialize Firebase Admin SDK 
@@ -74,11 +71,13 @@ app.get('/health', async (req, res) => {
     redisStatus = 'error';
   }
 
+  const dbStatus = await db.healthCheck();
+
   res.json({
     success: true,
     data: {
       status: 'ok',
-      mongo: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+      mongo: dbStatus,
       redis: redisStatus,
       timestamp: new Date().toISOString(),
       env: process.env.NODE_ENV || 'development',
@@ -111,8 +110,8 @@ const shutdown = (signal) => {
   console.log(`\n[Server] ${signal} received — shutting down gracefully...`);
   server.close(async () => {
     console.log('[Server] HTTP server closed.');
-    await mongoose.connection.close();
-    console.log('[Server] MongoDB connection closed. Goodbye.');
+    await db.disconnect();
+    console.log('[Server] Database connection closed. Goodbye.');
     process.exit(0);
   });
 };

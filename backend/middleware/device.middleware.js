@@ -1,5 +1,5 @@
 const bcrypt = require('bcryptjs');
-const Device = require('../models/Device');
+const { devices, isValidId } = require('../ports');
 const { error } = require('../utils/apiResponse');
 
 const deviceMiddleware = async (req, res, next) => {
@@ -15,7 +15,11 @@ const deviceMiddleware = async (req, res, next) => {
       );
     }
 
-    const device = await Device.findById(deviceId);
+    if (!isValidId(deviceId)) {
+      return error(res, 'Invalid device ID format', 400);
+    }
+
+    const device = await devices.findById(deviceId);
     if (!device) {
       return error(res, 'Device not found', 401);
     }

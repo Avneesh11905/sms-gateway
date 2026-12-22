@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const User = require('../models/User');
+const { users, isValidId } = require('../ports');
 const { error } = require('../utils/apiResponse');
 
 const authMiddleware = async (req, res, next) => {
@@ -26,7 +26,11 @@ const authMiddleware = async (req, res, next) => {
       return error(res, 'Invalid token', 401);
     }
 
-    const user = await User.findById(decoded.userId).select('-passwordHash');
+    if (!isValidId(decoded.userId)) {
+      return error(res, 'Invalid token user ID', 401);
+    }
+
+    const user = await users.findById(decoded.userId);
     if (!user) {
       return error(res, 'User not found', 401);
     }

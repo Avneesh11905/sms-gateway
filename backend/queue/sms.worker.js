@@ -1,7 +1,7 @@
 const { Worker } = require('bullmq');
 const { getRedisConfig } = require('../config/redis');
 const { sendFcmToDevice } = require('../config/firebase.config');
-const Device = require('../models/Device');
+const { devices, smsQueue } = require('../ports');
 
 let worker = null;
 
@@ -17,16 +17,11 @@ const initSmsWorker = () => {
 
       if (Date.now() - job.timestamp > 120000) {
         console.warn(`[Worker] Job ${job.id} expired (stuck > 2 mins) — failing SMS immediately.`);
-        const SmsQueue = require('../models/SmsQueue');
-        await SmsQueue.findOneAndUpdate(
-          { _id: smsId, status: { $ne: 'sent' } },
-          { status: 'failed', error: 'Delivery timed out (2 minutes limit)' }
-        );
+        await smsQueue.markFailedIfNotSent(smsId, 'Delivery timed out (2 minutes limit)');
         return { skipped: true, reason: 'expired' };
       }
 
-      const SmsQueue = require('../models/SmsQueue');
-      const currentSms = await SmsQueue.findById(smsId);
+      const currentSms = await smsQueue.findById(smsId);
       if (currentSms && currentSms.status === 'sent') {
         console.log(`[Worker] Job ${job.id} was already marked sent by a delayed webhook. Resolving.`);
         return { success: true, reason: 'already_sent' };
@@ -34,19 +29,17 @@ const initSmsWorker = () => {
 
       console.log(`[Worker] Processing job ${job.id} → device ${deviceId}, ${pendingCount} pending`);
 
-      const device = await Device.findById(deviceId);
+      const device = await devices.findById(deviceId);
 
       if (!device) {
         console.warn(`[Worker] Device ${deviceId} not found — failing SMS immediately.`);
-        const SmsQueue = require('../models/SmsQueue');
-        await SmsQueue.findByIdAndUpdate(smsId, { status: 'failed', error: 'Device was deleted' });
+        await smsQueue.markFailed(smsId, 'Device was deleted');
         return { skipped: true, reason: 'device_not_found' };
       }
 
       if (!device.isActive) {
         console.warn(`[Worker] Device ${deviceId} is inactive — failing SMS immediately.`);
-        const SmsQueue = require('../models/SmsQueue');
-        await SmsQueue.findByIdAndUpdate(smsId, { status: 'failed', error: 'Device is deactivated' });
+        await smsQueue.markFailed(smsId, 'Device is deactivated');
         return { skipped: true, reason: 'device_inactive' };
       }
 
@@ -114,17 +107,13 @@ const initSmsWorker = () => {
     const maxAttempts = job.opts?.attempts ?? 24;
 
     // Update the retry count on the dashboard in real-time, but NEVER overwrite a 'sent' status
-    const SmsQueue = require('../models/SmsQueue');
     const newStatus = job.attemptsMade >= maxAttempts ? 'failed' : 'pending';
 
-    SmsQueue.findOneAndUpdate(
-      { _id: job.data.smsId, status: { $ne: 'sent' } },
-      {
-        retries: job.attemptsMade,
-        status: newStatus,
-        error: err.message
-      }
-    ).catch(e => console.error('[Worker] Failed to update MongoDB:', e.message));
+    smsQueue.updateRetryIfNotSent(job.data.smsId, {
+      retries: job.attemptsMade,
+      status: newStatus,
+      error: err.message,
+    }).catch(e => console.error('[Worker] Failed to update DB:', e.message));
 
     console.error(
       `[Worker] Job ${job.id} failed (attempt ${job.attemptsMade}/${maxAttempts}): ${err.message}`

@@ -1,4 +1,4 @@
-const User = require('../models/User');
+const { users } = require('../ports');
 const { error } = require('../utils/apiResponse');
 
 const apiKeyMiddleware = async (req, res, next) => {
@@ -8,8 +8,8 @@ const apiKeyMiddleware = async (req, res, next) => {
     if (!apiKey) {
       return error(res, 'API key required. Include x-api-key header.', 401);
     }
-    apikey = apiKey.replace("sms-gateway_", "");
-    const user = await User.findOne({ apiKey }).select('-passwordHash');
+
+    const user = await users.findByApiKey(apiKey);
 
     if (!user) {
       return error(res, 'Invalid API key', 401);

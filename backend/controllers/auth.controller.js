@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const Joi = require('joi');
 const { OAuth2Client } = require('google-auth-library');
 
-const User = require('../models/User');
+const { users } = require('../ports');
 const { sendPasswordResetEmail, sendVerificationEmail } = require('../utils/email');
 const { success, error } = require('../utils/apiResponse');
 
@@ -27,7 +27,7 @@ const generateToken = (userId, options = {}) =>
     { expiresIn: options.expiresIn || process.env.JWT_EXPIRES_IN || '7d' }
   );
 
-const todayStr = () => new Date().toISOString().slice(0, 10); // 'YYYY-MM-DD'
+const todayStr = () => new Date().toISOString().slice(0, 10);
 
 const sendTokenResponse = (res, user, statusCode = 200) => {
   const token = generateToken(user._id);
@@ -35,13 +35,11 @@ const sendTokenResponse = (res, user, statusCode = 200) => {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+    maxAge: 7 * 24 * 60 * 60 * 1000,
   };
   res.cookie('jwt', token, cookieOptions);
   return success(res, { token, apiKey: user.apiKey, email: user.email, isVerified: user.isVerified }, statusCode);
 };
-
-
 
 const register = async (req, res) => {
   const { error: ve } = registerSchema.validate(req.body, { abortEarly: true });
@@ -50,10 +48,10 @@ const register = async (req, res) => {
   const { email, password } = req.body;
   const normalizedEmail = email.toLowerCase().trim();
 
-  let user = await User.findOne({ email: normalizedEmail });
+  let user = await users.findByEmail(normalizedEmail);
 
   const token = crypto.randomBytes(32).toString('hex');
-  const expiry = new Date(Date.now() + 10 * 60 * 1000); // 10 mins
+  const expiry = new Date(Date.now() + 10 * 60 * 1000);
   const today = todayStr();
 
   if (user) {
@@ -68,17 +66,18 @@ const register = async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(password, 12);
-    user.passwordHash = passwordHash;
-    user.emailVerificationToken = token;
-    user.emailVerificationExpiry = expiry;
-    user.emailVerificationCount = countToday + 1;
-    user.emailVerificationDate = today;
-    await user.save();
+    await users.updateById(user._id, {
+      passwordHash,
+      emailVerificationToken: token,
+      emailVerificationExpiry: expiry,
+      emailVerificationCount: countToday + 1,
+      emailVerificationDate: today,
+    });
   } else {
     const passwordHash = await bcrypt.hash(password, 12);
-    const apiKey = "sms-gateway_" + crypto.randomBytes(32).toString('hex');
+    const apiKey = 'sms-gateway_' + crypto.randomBytes(32).toString('hex');
 
-    user = await User.create({
+    user = await users.create({
       email: normalizedEmail,
       passwordHash,
       apiKey,
@@ -90,7 +89,6 @@ const register = async (req, res) => {
     });
   }
 
-  // Send the email asynchronously
   sendVerificationEmail(normalizedEmail, token).catch(e => console.error('[Email Failed]', e));
 
   console.log(`[Auth] Registered/Re-registered: ${normalizedEmail}`);
@@ -104,7 +102,7 @@ const login = async (req, res) => {
   const { email, password } = req.body;
   const normalizedEmail = email.toLowerCase().trim();
 
-  const user = await User.findOne({ email: normalizedEmail }).select('+passwordHash');
+  const user = await users.findByEmail(normalizedEmail, { includePasswordHash: true });
   if (!user || !user.passwordHash) return error(res, 'Invalid email or password', 401);
 
   const isMatch = await bcrypt.compare(password, user.passwordHash);
@@ -121,12 +119,13 @@ const login = async (req, res) => {
     }
 
     const token = crypto.randomBytes(32).toString('hex');
-    const expiry = new Date(Date.now() + 10 * 60 * 1000); // 10 mins
-    user.emailVerificationToken = token;
-    user.emailVerificationExpiry = expiry;
-    user.emailVerificationCount = countToday + 1;
-    user.emailVerificationDate = today;
-    await user.save();
+    const expiry = new Date(Date.now() + 10 * 60 * 1000);
+    await users.updateById(user._id, {
+      emailVerificationToken: token,
+      emailVerificationExpiry: expiry,
+      emailVerificationCount: countToday + 1,
+      emailVerificationDate: today,
+    });
 
     sendVerificationEmail(normalizedEmail, token).catch(e => console.error('[Email Failed]', e));
     console.log(`[Auth] Login attempt for unverified: ${normalizedEmail}`);
@@ -149,8 +148,8 @@ const me = async (req, res) => {
 };
 
 const regenerateApiKey = async (req, res) => {
-  const newApiKey = "sms-gateway_" + crypto.randomBytes(32).toString('hex');
-  await User.findByIdAndUpdate(req.user._id, { apiKey: newApiKey });
+  const newApiKey = 'sms-gateway_' + crypto.randomBytes(32).toString('hex');
+  await users.updateById(req.user._id, { apiKey: newApiKey });
   console.log(`[Auth] API key regenerated for: ${req.user.email}`);
   return success(res, { apiKey: newApiKey });
 };
@@ -163,7 +162,6 @@ const googleAuth = async (req, res) => {
     return error(res, 'Google Sign-In is not configured on this server', 503);
   }
 
-  // Verify the token with Google
   let payload;
   try {
     const ticket = await googleClient.verifyIdToken({
@@ -181,21 +179,19 @@ const googleAuth = async (req, res) => {
 
   const normalizedEmail = email.toLowerCase().trim();
 
-  let user = await User.findOne({ $or: [{ googleId }, { email: normalizedEmail }] });
+  let user = await users.findByGoogleIdOrEmail(googleId, normalizedEmail);
 
   if (user) {
     if (!user.googleId) {
-      user.googleId = googleId;
-      user.isVerified = true;
-      await user.save();
+      user = await users.updateById(user._id, { googleId, isVerified: true });
     }
   } else {
-    const apiKey = "sms-gateway_" + crypto.randomBytes(32).toString('hex');
-    user = await User.create({
+    const apiKey = 'sms-gateway_' + crypto.randomBytes(32).toString('hex');
+    user = await users.create({
       email: normalizedEmail,
       googleId,
       apiKey,
-      isVerified: true
+      isVerified: true,
     });
     console.log(`[Auth] Google sign-up: ${normalizedEmail}`);
   }
@@ -220,7 +216,7 @@ const forgotPassword = async (req, res) => {
 
   const normalizedEmail = email.toLowerCase().trim();
 
-  const user = await User.findOne({ email: normalizedEmail });
+  const user = await users.findByEmail(normalizedEmail, { includePasswordHash: true });
   if (!user) {
     return error(res, 'No account found with this email address.', 404);
   }
@@ -243,9 +239,9 @@ const forgotPassword = async (req, res) => {
   }
 
   const token = crypto.randomBytes(32).toString('hex');
-  const expiry = new Date(Date.now() + 10 * 60_000); // 10 mins
+  const expiry = new Date(Date.now() + 10 * 60_000);
 
-  await User.findByIdAndUpdate(user._id, {
+  await users.updateById(user._id, {
     passwordResetToken: token,
     passwordResetExpiry: expiry,
     passwordResetCount: countToday + 1,
@@ -268,18 +264,14 @@ const resetPassword = async (req, res) => {
   if (!token || !password) return error(res, 'Token and new password are required', 400);
   if (password.length < 8) return error(res, 'Password must be at least 8 characters', 400);
 
-  const user = await User.findOne({
-    passwordResetToken: token,
-    passwordResetExpiry: { $gt: new Date() }
-  });
-
+  const user = await users.findByResetToken(token);
   if (!user) {
     return error(res, 'Invalid or expired reset link. Please request a new one.', 400);
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
 
-  await User.findByIdAndUpdate(user._id, {
+  await users.updateById(user._id, {
     passwordHash,
     passwordResetToken: null,
     passwordResetExpiry: null,
@@ -293,21 +285,18 @@ const verifyEmail = async (req, res) => {
   const { token } = req.body;
   if (!token) return error(res, 'Token is required', 400);
 
-  const user = await User.findOne({
-    emailVerificationToken: token,
-    emailVerificationExpiry: { $gt: new Date() }
-  });
-
+  let user = await users.findByVerificationToken(token);
   if (!user) {
     return error(res, 'Invalid or expired verification link. Please request a new one.', 400);
   }
 
   if (user.isVerified) return error(res, 'Email already verified', 400);
 
-  user.isVerified = true;
-  user.emailVerificationToken = null;
-  user.emailVerificationExpiry = null;
-  await user.save();
+  user = await users.updateById(user._id, {
+    isVerified: true,
+    emailVerificationToken: null,
+    emailVerificationExpiry: null,
+  });
 
   console.log(`[Auth] Email verified for ${user.email}`);
   return sendTokenResponse(res, user);
@@ -318,7 +307,7 @@ const resendVerification = async (req, res) => {
   if (!email) return error(res, 'Email is required', 400);
 
   const normalizedEmail = email.toLowerCase().trim();
-  const user = await User.findOne({ email: normalizedEmail });
+  const user = await users.findByEmail(normalizedEmail);
 
   if (!user) return error(res, 'No account found with this email.', 404);
   if (user.isVerified) return error(res, 'Email already verified', 400);
@@ -331,15 +320,15 @@ const resendVerification = async (req, res) => {
   }
 
   const token = crypto.randomBytes(32).toString('hex');
-  const expiry = new Date(Date.now() + 10 * 60 * 1000); // 10 mins
+  const expiry = new Date(Date.now() + 10 * 60 * 1000);
 
-  user.emailVerificationToken = token;
-  user.emailVerificationExpiry = expiry;
-  user.emailVerificationCount = countToday + 1;
-  user.emailVerificationDate = today;
-  await user.save();
+  await users.updateById(user._id, {
+    emailVerificationToken: token,
+    emailVerificationExpiry: expiry,
+    emailVerificationCount: countToday + 1,
+    emailVerificationDate: today,
+  });
 
-  // Send the email asynchronously
   sendVerificationEmail(user.email, token).catch(e => console.error('[Email Failed]', e));
 
   return success(res, { message: 'A new verification link has been sent to your email.' });
@@ -353,14 +342,13 @@ const changeEmail = async (req, res) => {
   const normalizedEmail = email.toLowerCase().trim();
   const normalizedNewEmail = newEmail.toLowerCase().trim();
 
-  const user = await User.findOne({ email: normalizedEmail });
+  const user = await users.findByEmail(normalizedEmail);
   if (!user) return error(res, 'No account found with this email.', 404);
 
   if (user.isVerified) return error(res, 'Email already verified', 400);
   if (user.email === normalizedNewEmail) return error(res, 'This is already your email address', 400);
 
-  // Check if new email is in use
-  const existing = await User.findOne({ email: normalizedNewEmail });
+  const existing = await users.findByEmail(normalizedNewEmail);
   if (existing) return error(res, 'This email address is already in use by another account', 409);
 
   const today = todayStr();
@@ -371,14 +359,15 @@ const changeEmail = async (req, res) => {
   }
 
   const token = crypto.randomBytes(32).toString('hex');
-  const expiry = new Date(Date.now() + 10 * 60 * 1000); // 10 mins
+  const expiry = new Date(Date.now() + 10 * 60 * 1000);
 
-  user.email = normalizedNewEmail;
-  user.emailVerificationToken = token;
-  user.emailVerificationExpiry = expiry;
-  user.emailVerificationCount = countToday + 1;
-  user.emailVerificationDate = today;
-  await user.save();
+  await users.updateById(user._id, {
+    email: normalizedNewEmail,
+    emailVerificationToken: token,
+    emailVerificationExpiry: expiry,
+    emailVerificationCount: countToday + 1,
+    emailVerificationDate: today,
+  });
 
   sendVerificationEmail(normalizedNewEmail, token).catch(e => console.error('[Email Failed]', e));
 
@@ -390,7 +379,7 @@ const checkVerification = async (req, res) => {
   if (!email) return error(res, 'Email is required', 400);
 
   const normalizedEmail = email.toLowerCase().trim();
-  const user = await User.findOne({ email: normalizedEmail }).select('isVerified');
+  const user = await users.findByEmail(normalizedEmail);
 
   if (!user) return error(res, 'No account found with this email.', 404);
 

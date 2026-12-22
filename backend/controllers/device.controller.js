@@ -1,11 +1,8 @@
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const Joi = require('joi');
-const mongoose = require('mongoose');
 
-const Device = require('../models/Device');
-const SmsQueue = require('../models/SmsQueue');
-const PairingSession = require('../models/PairingSession');
+const { devices, smsQueue, pairingSessions, isValidId } = require('../ports');
 const { success, error } = require('../utils/apiResponse');
 const { admin: firebaseAdmin } = require('../config/firebase.config');
 
@@ -37,12 +34,10 @@ const register = async (req, res) => {
   }
 
   const { fcmToken, deviceName } = value;
-
   const deviceSecret = crypto.randomBytes(32).toString('hex');
-
   const deviceSecretHash = await bcrypt.hash(deviceSecret, 12);
 
-  const device = await Device.create({
+  const device = await devices.create({
     userId: req.user._id,
     fcmToken,
     deviceName,
@@ -60,23 +55,18 @@ const register = async (req, res) => {
 };
 
 const list = async (req, res) => {
-  const devices = await Device.find({ userId: req.user._id, isActive: true }).lean();
+  const userDevices = await devices.findActiveByUser(req.user._id);
 
   const now = Date.now();
   const TWO_MINUTES = 2 * 60 * 1000;
 
-  // Get SMS sent count per device
-  const smsCounts = await SmsQueue.aggregate([
-    { $match: { userId: req.user._id, status: 'sent' } },
-    { $group: { _id: '$deviceId', count: { $sum: 1 } } },
-  ]);
-
+  const smsCounts = await smsQueue.countSentByDeviceForUser(req.user._id);
   const smsCountMap = {};
   smsCounts.forEach((item) => {
-    smsCountMap[item._id.toString()] = item.count;
+    smsCountMap[item.deviceId] = item.count;
   });
 
-  const enriched = devices.map((d) => ({
+  const enriched = userDevices.map((d) => ({
     _id: d._id,
     deviceName: d.deviceName,
     isActive: d.isActive,
@@ -92,18 +82,16 @@ const list = async (req, res) => {
 const deactivate = async (req, res) => {
   const { id } = req.params;
 
-  if (!mongoose.Types.ObjectId.isValid(id)) {
+  if (!isValidId(id)) {
     return error(res, 'Invalid device ID', 400);
   }
 
-  const device = await Device.findOne({ _id: id, userId: req.user._id });
-
+  const device = await devices.findOneByIdAndUser(id, req.user._id);
   if (!device) {
     return error(res, 'Device not found or does not belong to your account', 404);
   }
 
-  device.isActive = false;
-  await device.save();
+  await devices.deactivateById(device._id);
 
   if (device.fcmToken) {
     try {
@@ -129,9 +117,7 @@ const refreshToken = async (req, res) => {
   }
 
   const { newFcmToken } = req.body;
-
-  req.device.fcmToken = newFcmToken;
-  await req.device.save();
+  await devices.updateFcmToken(req.device._id, newFcmToken);
 
   console.log(`[Device] FCM token refreshed for device: ${req.device._id}`);
 
@@ -140,7 +126,7 @@ const refreshToken = async (req, res) => {
 
 const createPairingSession = async (req, res) => {
   const pairingToken = crypto.randomUUID();
-  await PairingSession.create({
+  await pairingSessions.create({
     pairingToken,
     userId: req.user._id,
   });
@@ -151,7 +137,7 @@ const checkPairingSession = async (req, res) => {
   const { token } = req.query;
   if (!token) return error(res, 'Token is required', 400);
 
-  const session = await PairingSession.findOne({ pairingToken: token, userId: req.user._id });
+  const session = await pairingSessions.findActiveByTokenAndUser(token, req.user._id);
   if (!session) return error(res, 'Session not found or expired', 404);
 
   return success(res, { status: session.status, deviceId: session.deviceId });
@@ -169,22 +155,20 @@ const completePairing = async (req, res) => {
 
   const { pairingToken, fcmToken, deviceName } = value;
 
-  const session = await PairingSession.findOne({ pairingToken, status: 'pending' });
+  const session = await pairingSessions.findPendingByToken(pairingToken);
   if (!session) return error(res, 'Invalid or expired pairing token', 404);
 
   const deviceSecret = crypto.randomBytes(32).toString('hex');
   const deviceSecretHash = await bcrypt.hash(deviceSecret, 12);
 
-  const device = await Device.create({
+  const device = await devices.create({
     userId: session.userId,
     deviceName,
     fcmToken,
     deviceSecretHash
   });
 
-  session.status = 'completed';
-  session.deviceId = device._id;
-  await session.save();
+  await pairingSessions.markCompleted(session._id, device._id);
 
   return success(res, { deviceId: device._id, deviceSecret });
 };
@@ -196,21 +180,20 @@ const updateDevice = async (req, res) => {
   }
 
   const { id } = req.params;
-  const device = await Device.findOne({ _id: id, userId: req.user.id });
+  if (!isValidId(id)) {
+    return error(res, 'Invalid device ID', 400);
+  }
 
+  const device = await devices.updateName(id, req.user._id, value.deviceName);
   if (!device) {
     return error(res, 'Device not found or unauthorized', 404);
   }
-
-  device.deviceName = value.deviceName;
-  await device.save();
 
   return success(res, { device, message: 'Device updated successfully' });
 };
 
 const selfDisconnect = async (req, res) => {
-  req.device.isActive = false;
-  await req.device.save();
+  await devices.deactivateById(req.device._id);
   console.log(`[Device] Self-disconnected: ${req.device.deviceName} (${req.device._id})`);
   return success(res, { message: 'Device disconnected successfully' });
 };
