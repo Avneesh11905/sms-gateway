@@ -25,7 +25,7 @@
 
 const ADAPTERS = {
   mongodb: () => require('../adapters/mongodb'),
-  // postgres: () => require('../adapters/postgres'),
+  postgres: () => require('../adapters/postgres'),
 };
 
 const driver = (process.env.DB_DRIVER || 'mongodb').toLowerCase();
